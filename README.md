@@ -101,7 +101,7 @@ what each host can do. Job stdin text and file contents never go into the action
 `host.transfer` moves a file or folder host-to-host (through a temp file on the server); `host.fetch`
 makes the host download a URL itself (checksum-checked). `host.job_start elevate=true` runs a job through
 the OS's own prompt (pkexec / macOS administrator dialog / Windows UAC): **the person at the machine types
-the password; Jarvis never sees or sends it.** Without one nearby the job fails, it does not hang.
+the password; Jarvis never sees or sends it.** (Elevation was not run live in testing: only the command builders are tested.)
 
 ### Live screen, watch only (M3)
 A screen is a capture source named `screen:...` in `host.camera_list`, shown through `camera.show` /
