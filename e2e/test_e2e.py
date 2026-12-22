@@ -26,10 +26,10 @@ pytestmark = pytest.mark.asyncio
 
 
 class HostProc:
-    def __init__(self, binary: Path, rig: Rig, home: Path, *extra: str) -> None:
+    def __init__(self, binary: Path, rig: Rig, home: Path, *extra: str, env_extra: dict[str, str] | None = None) -> None:
         self.home = home
         home.mkdir(parents=True, exist_ok=True)
-        env = {**os.environ, "JARVIS_HOST_HOME": str(home), "SHELL": "/bin/sh", "JARVIS_HOST_FAKE_CAMERA": "1", "JARVIS_HOST_NO_DIALOGS": "1"}
+        env = {**os.environ, "JARVIS_HOST_HOME": str(home), "SHELL": "/bin/sh", "JARVIS_HOST_FAKE_CAMERA": "1", "JARVIS_HOST_NO_DIALOGS": "1", **(env_extra or {})}
         self.log = (home / "stdout.txt").open("wb")
         self.proc = subprocess.Popen(  # noqa: S603
             [str(binary), "--no-indicator", "--server", rig.base, *extra],
@@ -57,10 +57,10 @@ class HostProc:
 
 
 @asynccontextmanager
-async def connected(tmp_path: Path, host_bin: Path, *extra: str) -> AsyncIterator[tuple[Rig, HostProc, HostConn]]:
+async def connected(tmp_path: Path, host_bin: Path, *extra: str, env_extra: dict[str, str] | None = None) -> AsyncIterator[tuple[Rig, HostProc, HostConn]]:
     async with serving(tmp_path) as rig:
         await rig.rt.hosts.set_accepting(True)
-        host = HostProc(host_bin, rig, tmp_path / "hosthome", *extra)
+        host = HostProc(host_bin, rig, tmp_path / "hosthome", *extra, env_extra=env_extra)
         try:
             await wait_for(lambda: rig.rt.hosts.pending, 15, "the new host to ask for approval")
             await rig.tool("hosts.approve", host="")
@@ -384,3 +384,55 @@ async def test_host_to_host_transfer(tmp_path: Path, host_bin: Path) -> None:
         finally:
             a.stop()
             b.stop()
+
+
+@asynccontextmanager
+async def private_display(num: int = 98) -> AsyncIterator[str]:
+    """A throwaway X display (Xvfb) with a clock on it: tests that look at or drive a screen use this,
+    never the real desktop."""
+    import shutil
+
+    if not shutil.which("Xvfb"):
+        pytest.skip("Xvfb is not installed")
+    display = f":{num}"
+    xvfb = subprocess.Popen(["Xvfb", display, "-screen", "0", "1024x768x24", "-nolisten", "tcp"], stderr=subprocess.DEVNULL)  # noqa: S603, S607
+    clock = None
+    try:
+        for _ in range(50):
+            if Path(f"/tmp/.X11-unix/X{num}").exists():
+                break
+            await asyncio.sleep(0.1)
+        if shutil.which("xclock"):
+            clock = subprocess.Popen(["xclock", "-digital", "-geometry", "300x80+20+20"], env={**os.environ, "DISPLAY": display}, stderr=subprocess.DEVNULL)  # noqa: S603, S607
+            await asyncio.sleep(0.7)
+        yield display
+    finally:
+        if clock:
+            clock.terminate()
+        xvfb.terminate()
+        xvfb.wait(5)
+
+
+async def test_live_screen_is_watch_only_and_streams(tmp_path: Path, host_bin: Path) -> None:
+    async with private_display() as display:
+        env = {"DISPLAY": display, "XDG_SESSION_TYPE": "x11", "JARVIS_HOST_FAKE_CAMERA": "0"}
+        async with connected(tmp_path, host_bin, env_extra=env) as (rig, host, conn):
+            screens = await rig.tool("host.screens")
+            assert screens.screens and screens.screens[0]["camera"].startswith("Screen on "), screens
+            assert any(c.get("kind") == "screen" for c in conn.cameras)
+            snap = await rig.tool("camera.snapshot", camera="screen")
+            assert Path(snap.media["saved_at"]).read_bytes()[:3] == b"\xff\xd8\xff"
+            cam = next(c for c in rig.rt.media.registry.all() if c.name.startswith("Screen on "))
+            live, why = await rig.rt.media.streams.wait_live(cam, 25)
+            assert live, why
+            viewer = rig.rt.media.streams.watch(cam)
+            seen, total = [], 0
+            while len(seen) < 4:
+                msg = await asyncio.wait_for(viewer.get(), 15)
+                assert msg is not None
+                seen.append(msg.json["type"] if msg.kind == "json" else "bin")
+                total += len(msg.data)
+            assert "init" in seen and total > 3000
+            viewer.leave()
+            await rig.rt.media.streams.drop(cam.id)
+            assert "live screen (watch only, no input)" in host.action_log

@@ -247,6 +247,9 @@ func summarize(in protocol.Incoming) string {
 		if _, relay := m["relay"]; relay {
 			return "network camera relay"
 		}
+		if d, _ := m["device"].(string); strings.HasPrefix(d, "screen:") {
+			return "live screen (watch only, no input)"
+		}
 		return pick("device")
 	case "pty.open":
 		return pick("cwd")

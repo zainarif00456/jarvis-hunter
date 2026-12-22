@@ -158,8 +158,15 @@ func (m *Manager) List(ctx context.Context, _ ops.Sender, _ string, _ json.RawMe
 			devs = append(devs, ParseDShow(string(out))...)
 		}
 	}
+	if ffErr == nil || m.Fake {
+		scr, why := screenDevices(ctx, ff)
+		devs = append(devs, scr...)
+		if why != "" {
+			note = why
+		}
+	}
 	if ffErr != nil && !m.Fake {
-		note = "ffmpeg was not found: put it next to this app or on PATH to use cameras"
+		note = "ffmpeg was not found: put it next to this app or on PATH to use cameras and the live screen"
 	}
 	if devs == nil {
 		devs = []Device{}
@@ -218,6 +225,58 @@ func RelayURL(r struct {
 	return u.String(), nil
 }
 
+// ScreenPrefix marks a capture source that is a screen, not a camera. A screen stream is WATCH ONLY:
+// it carries pictures to viewers and never accepts input. Controlling the machine is a separate,
+// explicitly granted thing (package input).
+const ScreenPrefix = "screen:"
+
+var avfScreen = regexp.MustCompile(`\[(\d+)\] Capture screen (\d+)`)
+
+// screenDevices lists what can be watched live on this computer, and why not when nothing can.
+func screenDevices(ctx context.Context, ffmpeg string) ([]Device, string) {
+	switch runtime.GOOS {
+	case "darwin":
+		out, _ := exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", "").CombinedOutput()
+		var ds []Device
+		for _, m := range avfScreen.FindAllStringSubmatch(string(out), -1) {
+			name := "Screen"
+			if m[2] != "0" {
+				name = "Screen " + m[2]
+			}
+			ds = append(ds, Device{ID: ScreenPrefix + m[1], Name: name, Kind: "screen"})
+		}
+		if len(ds) == 0 {
+			return nil, "no screen to capture: allow Screen Recording for Jarvis Support Host in System Settings > Privacy & Security"
+		}
+		return ds, ""
+	case "windows":
+		return []Device{{ID: ScreenPrefix + "desktop", Name: "Screen", Kind: "screen"}}, ""
+	default:
+		if os.Getenv("XDG_SESSION_TYPE") == "wayland" || os.Getenv("WAYLAND_DISPLAY") != "" && os.Getenv("DISPLAY") == "" {
+			return nil, "this is a Wayland session: live screen needs the desktop portal and is not supported yet (X11 sessions work)"
+		}
+		if os.Getenv("DISPLAY") == "" {
+			return nil, "no graphical session (headless): there is no screen to watch"
+		}
+		return []Device{{ID: ScreenPrefix + os.Getenv("DISPLAY"), Name: "Screen", Kind: "screen"}}, ""
+	}
+}
+
+func screenInput(device string) []string {
+	id := strings.TrimPrefix(device, ScreenPrefix)
+	switch runtime.GOOS {
+	case "darwin":
+		return []string{"-f", "avfoundation", "-framerate", "15", "-capture_cursor", "1", "-pix_fmt", "uyvy422", "-i", id + ":none"}
+	case "windows":
+		return []string{"-f", "gdigrab", "-framerate", "15", "-draw_mouse", "1", "-i", "desktop"}
+	default:
+		if id == "" {
+			id = ":0"
+		}
+		return []string{"-f", "x11grab", "-framerate", "15", "-draw_mouse", "1", "-i", id}
+	}
+}
+
 // InputArgs are the ffmpeg input options for a source.
 func InputArgs(s source) ([]string, error) {
 	if s.Relay != nil {
@@ -229,6 +288,9 @@ func InputArgs(s source) ([]string, error) {
 			return []string{"-rtsp_transport", "tcp", "-timeout", "8000000", "-fflags", "nobuffer", "-i", addr}, nil
 		}
 		return []string{"-rw_timeout", "8000000", "-reconnect", "1", "-i", addr}, nil
+	}
+	if strings.HasPrefix(s.Device, ScreenPrefix) {
+		return screenInput(s.Device), nil
 	}
 	switch {
 	case s.Device == "fake":
@@ -305,11 +367,18 @@ func (m *Manager) Start(ctx context.Context, snd ops.Sender, _ string, raw json.
 		return nil, err
 	}
 	width, kbps := s.Width, s.BitrateK
+	screen := strings.HasPrefix(s.Device, ScreenPrefix)
 	if width <= 0 {
 		width = 1280
+		if screen {
+			width = 1600
+		}
 	}
 	if kbps <= 0 {
 		kbps = 1800
+		if screen {
+			kbps = 2500
+		}
 	}
 	args := append([]string{"-hide_banner", "-loglevel", "error", "-nostdin"}, in...)
 	args = append(args, "-an", "-vf", fmt.Sprintf("scale='min(%d,iw)':-2", width),
