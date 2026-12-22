@@ -44,6 +44,7 @@ type JobSpec struct {
 	Cwd      string            `json:"cwd,omitempty"`
 	Env      map[string]string `json:"env,omitempty"`
 	TimeoutS float64           `json:"timeout_s,omitempty"` // 0 = no limit
+	Elevate  bool              `json:"elevate,omitempty"`   // ask the OS for admin rights (the person there answers)
 	Created  time.Time         `json:"created"`
 }
 
@@ -129,6 +130,7 @@ type jobStartArgs struct {
 	Stdin    string            `json:"stdin"`
 	TimeoutS float64           `json:"timeout_s"`
 	Key      string            `json:"key"`
+	Elevate  bool              `json:"elevate"`
 }
 
 // Start launches a job and returns at once.
@@ -163,7 +165,7 @@ func (j *Jobs) Start(_ context.Context, _ Sender, _ string, raw json.RawMessage)
 	if err := os.MkdirAll(j.path(id), 0o700); err != nil {
 		return nil, err
 	}
-	spec := JobSpec{ID: id, Key: a.Key, Command: a.Command, Argv: a.Argv, Cwd: cwd, Env: a.Env, TimeoutS: a.TimeoutS, Created: time.Now()}
+	spec := JobSpec{ID: id, Key: a.Key, Command: a.Command, Argv: a.Argv, Cwd: cwd, Env: a.Env, TimeoutS: a.TimeoutS, Elevate: a.Elevate, Created: time.Now()}
 	if err := writeJSONAtomic(j.path(id, "spec.json"), spec); err != nil {
 		return nil, err
 	}

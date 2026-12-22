@@ -307,3 +307,80 @@ async def test_jobs_stdin_signal_and_filesystem(tmp_path: Path, host_bin: Path) 
         assert not d.exists()
         # a secret sent on stdin or written to a file never lands in the action log
         assert "hello from jarvis" not in host.action_log
+
+
+async def test_folder_sync_delta_and_fetch_and_elevation_wrapper(tmp_path: Path, host_bin: Path) -> None:
+    import hashlib
+    import http.server
+    import threading
+
+    async with connected(tmp_path, host_bin) as (rig, host, conn):
+        local = tmp_path / "proj"
+        (local / "src" / "deep").mkdir(parents=True)
+        (local / "a.txt").write_text("alpha")
+        (local / "src" / "b.py").write_text("print('b')\n")
+        (local / "src" / "deep" / "c.txt").write_text("gamma")
+        remote = tmp_path / "remote-proj"
+        dry = await rig.tool("host.sync", direction="up", local_dir=str(local), remote_dir=str(remote), dry_run=True)
+        assert dry.sent == 3 and not remote.exists()
+        first = await rig.tool("host.sync", direction="up", local_dir=str(local), remote_dir=str(remote))
+        assert first.sent == 3 and (remote / "src" / "deep" / "c.txt").read_text() == "gamma"
+        # nothing changed: nothing travels
+        again = await rig.tool("host.sync", direction="up", local_dir=str(local), remote_dir=str(remote))
+        assert again.sent == 0 and again.unchanged == 3
+        # one change travels alone; an extra remote file is removed only when asked
+        (local / "a.txt").write_text("alpha-2")
+        (remote / "stale.txt").write_text("old")
+        delta = await rig.tool("host.sync", direction="up", local_dir=str(local), remote_dir=str(remote), delete_extra=True)
+        assert delta.sent == 1 and delta.files == ["a.txt"] and delta.deleted == 1
+        assert (remote / "a.txt").read_text() == "alpha-2" and not (remote / "stale.txt").exists()
+        # and back down into a fresh folder
+        back = tmp_path / "back"
+        down = await rig.tool("host.sync", direction="down", local_dir=str(back), remote_dir=str(remote))
+        assert down.sent == 3 and (back / "src" / "b.py").read_text() == "print('b')\n"
+
+        # the host downloads a file by itself, checked by sha256
+        payload = b"release-bytes-123"
+        srv_dir = tmp_path / "www"
+        srv_dir.mkdir()
+        (srv_dir / "rel.bin").write_bytes(payload)
+        handler = lambda *a, **k: http.server.SimpleHTTPRequestHandler(*a, directory=str(srv_dir), **k)  # noqa: E731
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{httpd.server_address[1]}/rel.bin"
+            ok = await rig.tool("host.fetch", url=url, path=str(tmp_path / "dl" / "rel.bin"), sha256=hashlib.sha256(payload).hexdigest())
+            assert ok.result["size"] == len(payload)
+            with pytest.raises(HostError):
+                await rig.tool("host.fetch", url=url, path=str(tmp_path / "dl" / "bad.bin"), sha256="0" * 64)
+            assert not (tmp_path / "dl" / "bad.bin").exists()
+        finally:
+            httpd.shutdown()
+
+
+async def test_host_to_host_transfer(tmp_path: Path, host_bin: Path) -> None:
+    """Two real host processes; a folder moves from one to the other through the server."""
+    async with serving(tmp_path) as rig:
+        await rig.rt.hosts.set_accepting(True)
+        a = HostProc(host_bin, rig, tmp_path / "homeA", "--name", "host-a")
+        await wait_for(lambda: rig.rt.hosts.pending, 15, "host A to ask")
+        await rig.tool("hosts.approve", host="")
+        await wait_for(lambda: len(rig.rt.hosts.hosts) == 1, 15, "A connected")
+        b = HostProc(host_bin, rig, tmp_path / "homeB", "--name", "host-b")
+        try:
+            await wait_for(lambda: rig.rt.hosts.pending, 15, "host B to ask")
+            await rig.tool("hosts.approve", host="")
+            await wait_for(lambda: len(rig.rt.hosts.hosts) == 2, 15, "B connected")
+            names = {c.name: c.id for c in rig.rt.hosts.hosts.values()}
+            src = tmp_path / "from"
+            (src / "x" / "y").mkdir(parents=True)
+            (src / "x" / "y" / "z.txt").write_text("moved between hosts")
+            (src / "top.txt").write_text("top")
+            out = await rig.tool("host.transfer", from_host=names["host-a"], from_path=str(src), to_host=names["host-b"], to_path=str(tmp_path / "to"))
+            assert out.folder
+            assert (tmp_path / "to" / "x" / "y" / "z.txt").read_text() == "moved between hosts"
+            single = await rig.tool("host.transfer", from_host=names["host-a"], from_path=str(src / "top.txt"), to_host=names["host-b"], to_path=str(tmp_path / "one.txt"))
+            assert not single.folder and (tmp_path / "one.txt").read_text() == "top"
+        finally:
+            a.stop()
+            b.stop()

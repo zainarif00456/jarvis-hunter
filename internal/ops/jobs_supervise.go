@@ -35,7 +35,10 @@ func Supervise(dir string) int {
 	defer out.Close()
 
 	var cmd *exec.Cmd
-	if len(spec.Argv) > 0 {
+	if spec.Elevate {
+		cmd = elevatedCommand(spec, dir)
+		spec.Cwd = "" // the wrapper changes directory itself, as the elevated user
+	} else if len(spec.Argv) > 0 {
 		cmd = exec.Command(spec.Argv[0], spec.Argv[1:]...)
 	} else {
 		cmd = shellCommand(spec.Command)

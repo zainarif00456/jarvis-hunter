@@ -51,7 +51,9 @@ func newSession(ctx context.Context, conn *websocket.Conn, a *Agent) *session {
 		"job.start": jobs.Start, "job.status": jobs.Status, "job.list": jobs.List, "job.output": jobs.Output,
 		"job.wait": jobs.Wait, "job.stdin": jobs.WriteStdin, "job.signal": jobs.Signal, "job.remove": jobs.Remove,
 		"fs.stat": ops.FsStat, "fs.read": ops.FsRead, "fs.write": ops.FsWrite, "fs.mkdir": ops.FsMkdir,
-		"fs.move": ops.FsMove, "fs.copy": ops.FsCopy, "fs.delete": ops.FsDelete,
+		"dir.manifest": ops.DirManifest, "dir.pack": ops.DirPack, "dir.unpack": ops.DirUnpack, "dir.stage": ops.DirStage,
+		"net.fetch": ops.NetFetch,
+		"fs.move":   ops.FsMove, "fs.copy": ops.FsCopy, "fs.delete": ops.FsDelete,
 	}
 	return s
 }
@@ -249,7 +251,13 @@ func summarize(in protocol.Incoming) string {
 	case "pty.open":
 		return pick("cwd")
 	case "job.start":
-		return pick("command", "argv", "cwd", "timeout_s", "key")
+		return pick("command", "argv", "cwd", "timeout_s", "key", "elevate")
+	case "dir.manifest", "dir.pack":
+		return pick("path")
+	case "dir.unpack":
+		return pick("archive", "to")
+	case "net.fetch":
+		return pick("url", "path")
 	case "job.status", "job.output", "job.wait", "job.signal", "job.remove":
 		return pick("id", "signal")
 	case "job.stdin":

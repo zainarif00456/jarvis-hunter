@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -38,7 +39,7 @@ func TestFsToolkit(t *testing.T) {
 	if b, _ := os.ReadFile(d + "/a2/b/x.txt"); string(b) != "hello world" {
 		t.Fatal("copy tree")
 	}
-	if _, err := FsCopy(nil, nil, "", []byte(`{"from":"`+d+`/a/b/x.txt","to":"`+d+`/a2/b/x.txt"}`)); err == nil {
+	if _, err := FsCopy(context.Background(), nil, "", []byte(`{"from":"`+d+`/a/b/x.txt","to":"`+d+`/a2/b/x.txt"}`)); err == nil {
 		t.Fatal("copy over existing must need overwrite")
 	}
 	call(t, FsMove, map[string]any{"from": d + "/a2", "to": d + "/moved"})
@@ -47,18 +48,18 @@ func TestFsToolkit(t *testing.T) {
 	}
 	w("f", "1")
 	call(t, FsMkdir, map[string]any{"path": d + "/m/n"})
-	if _, err := FsDelete(nil, nil, "", []byte(`{"path":"`+d+`/moved"}`)); err == nil {
+	if _, err := FsDelete(context.Background(), nil, "", []byte(`{"path":"`+d+`/moved"}`)); err == nil {
 		t.Fatal("non-empty dir needs recursive")
 	}
 	call(t, FsDelete, map[string]any{"path": d + "/moved", "recursive": true})
 	if _, err := os.Stat(d + "/moved"); err == nil {
 		t.Fatal("not deleted")
 	}
-	if _, err := FsDelete(nil, nil, "", []byte(`{"path":"/","recursive":true}`)); err == nil {
+	if _, err := FsDelete(context.Background(), nil, "", []byte(`{"path":"/","recursive":true}`)); err == nil {
 		t.Fatal("root must be refused")
 	}
 	home, _ := os.UserHomeDir()
-	if _, err := FsDelete(nil, nil, "", []byte(`{"path":"~","recursive":true}`)); err == nil {
+	if _, err := FsDelete(context.Background(), nil, "", []byte(`{"path":"~","recursive":true}`)); err == nil {
 		t.Fatal("home must be refused", home)
 	}
 }
