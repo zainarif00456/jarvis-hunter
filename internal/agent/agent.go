@@ -29,10 +29,6 @@ import (
 // at least this often, forever, so Jarvis regains the host soon after any network outage.
 const maxBackoff = 15 * time.Second
 
-// maxBackoff caps the wait between reconnect attempts: while the app is running it keeps trying
-// at least this often, forever, so Jarvis regains the host soon after any network outage.
-const maxBackoff = 15 * time.Second
-
 // ErrStopped is returned by Run when the person at this computer (or Jarvis, on request) ended the
 // session on purpose: the app must not reconnect.
 var ErrStopped = errors.New("disconnected on purpose")
