@@ -123,3 +123,12 @@ First-run permission checklist (new `jarvis-host setup`, also runs automatically
 - Main use: Zain opens a live stream of a host and watches while Jarvis (jobs, GUI-driving tools) or somebody else works on it. Jarvis's own GUI actions are visible in the stream.
 - The action log records `screen.watch` start/stop with the viewer id, so consent stays honest even though nothing shows on the host.
 - Acceptance for M3: watch-only works end to end (live stream in the Jarvis UI, reconnects by itself, idle-stops) with the input code not even compiled into the path.
+
+## 9. Status after M2-M5 (23 Dec 2026)
+M2 (sync, host-to-host, elevation), M3 (watch-only screen), M4 (input with kill switch) and M5 (signed
+auto-update with rollback, service mode, ffmpeg fetch, signing scripts) are built on main. Verified on
+Linux/X11 with the real binary against the real server code (e2e), including input on a private Xvfb.
+Windows and macOS code paths are compile-checked only. Real limits: macOS permissions follow the code
+signature (needs a Developer ID to be stable); Windows elevated windows/lock screen need an elevated
+or service desktop helper (not built); Wayland capture/input not supported; X11/Windows cannot detect a
+password field. See the README "Limits to know".

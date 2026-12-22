@@ -96,6 +96,46 @@ Server calls that continue a job wait for the same host to dial back in (up to 3
 delete (refuses `/` and the home folder itself). The hello lists the host's `ops`, so the server knows
 what each host can do. Job stdin text and file contents never go into the action log.
 
+### Sync, moves, and elevation (M2)
+`host.sync` mirrors a folder between Jarvis and a host by sha256 delta (`delete_extra`, `dry_run`);
+`host.transfer` moves a file or folder host-to-host (through a temp file on the server); `host.fetch`
+makes the host download a URL itself (checksum-checked). `host.job_start elevate=true` runs a job through
+the OS's own prompt (pkexec / macOS administrator dialog / Windows UAC): **the person at the machine types
+the password; Jarvis never sees or sends it.** Without one nearby the job fails, it does not hang.
+
+### Live screen, watch only (M3)
+A screen is a capture source named `screen:...` in `host.camera_list`, shown through `camera.show` /
+`camera.snapshot`, listed by `host.screens`. It is a **watch-only** stream: no input path exists on it.
+Capture uses ffmpeg (x11grab / avfoundation / gdigrab). On Wayland and on a machine with no screen
+session the host says so instead of failing silently.
+
+### Mouse and keyboard control (M4)
+Off until Jarvis (or a person) asks with `host.control start`; it expires after idle (default 10 min),
+ends with the connection, and can be killed locally at any time: `jarvis-host input off` (creates
+`<config>/input.off`; `input on` re-allows, `input status` shows). Actions: move, click, double, drag,
+scroll, key, hotkey, type via `host.input`. Typed text never goes to the action log, and the host refuses
+to type when macOS says a password field has focus (X11 and Windows cannot tell: do not use it for
+credentials; the person types those). The server picks touch gestures for a phone and a pointer map
+for a computer (`/api/hosts/{id}/viewer`, role `watch` or `control`; a host without permission is forced
+to watch). Drivers: X11 XTEST (pure Go), Windows SendInput, macOS CoreGraphics.
+
+### Updates, signing, service (M5)
+**Auto-update** checks the release feed (first after 3 min, then about every 6 h), downloads only when a
+release's `SHA256SUMS` carries a valid ed25519 signature from the owner's release key (embedded in the
+program), checks the binary against it, keeps the old file as `.old`, restarts only when no request is
+running, and **rolls itself back** if the new version cannot connect within 5 minutes or fails to start
+3 times. `jarvis-host update [--check|--rollback]`; `auto_update:false` in config turns it off.
+The key is made with `jarvis-release keygen`; CI signs with the `RELEASE_SIGNING_KEY` secret. A release
+published without it is simply never installed by hosts.
+**Service mode:** `jarvis-host service install --server URL` (asks the OS for administrator rights; the
+person types the password) installs a **separate** system host "<name> (service)" at boot (systemd
+system unit / LaunchDaemon / Windows service), running a root-owned copy of the program with its own
+folder and pass (approve it once like any host). It gives Jarvis shell, files and jobs while nobody is
+logged in. It **cannot** capture the screen or send input: a boot-time service has no desktop. The
+per-user app keeps doing that, so Jarvis sees two entries for one machine.
+**ffmpeg:** `jarvis-host fetch-ffmpeg` (or op `ffmpeg.fetch`) downloads a pinned, sha256-checked build
+into `<config>/bin` for macOS and Windows; on Linux use the package manager.
+
 ### Invisible by default, honest about access
 No dialog, no console, no tray: `indicator` is `none` unless set (`--indicator toast|dialog`). Windows
 builds are GUI-subsystem (no console ever; output still goes to the terminal that started it); the Mac
@@ -132,9 +172,14 @@ terminals in the existing terminal pane, host cameras in the existing camera sys
 `scripts/build.sh` (all targets → `dist/`, checksums; universal Mac binary if run on a Mac),
 `scripts/build.ps1` (on Windows), `scripts/make-usb.sh <dest>` (folders mac/windows/linux with
 double-click launchers and a plain-English README; optional bundled ffmpeg).
-**Code signing is deliberately not done.** The place for it is `sign_artifact()` in `scripts/build.sh`
-→ `scripts/sign.sh` (notes for Developer ID + notarization, signtool); unsigned means Mac Gatekeeper
-(right-click > Open; the launcher strips the quarantine flag) and Windows SmartScreen will warn.
+**Program signing is wired but needs certificates that do not exist yet.** `scripts/sign.sh` (Developer ID
+`SIGN_IDENTITY`; Windows `WIN_SIGN_PFX`/`WIN_SIGN_PASS`) and `scripts/notarize.sh` do the work when the
+secrets are set, and say "UNSIGNED" when not. Unsigned means Mac Gatekeeper and Windows SmartScreen
+warn. **Important for M3/M4 on a Mac:** macOS ties Screen Recording and Accessibility permission to the
+code signature. An ad-hoc signed build changes identity every build, so the grants must be repeated
+after each update (and a stale grant can look on but not work). A stable Developer ID signature fixes
+this; that needs an Apple Developer account. Separately, update *authenticity* (the ed25519 release
+signature) is independent of Apple/Microsoft signing and is on.
 
 ## Tests
 `scripts/test.sh` runs: Go unit and agent tests (fake server), a cross-compile check for all six
@@ -163,7 +208,13 @@ binary (needs `lipo` on a Mac). Linux webcam hardware and the Linux indicator (n
 and a desktop) were not exercised either: this machine had no camera or display session.
 
 ## Limits to know
-- Follow-up (not done): bundle a static ffmpeg per OS in the installers.
+- **Windows:** input into elevated windows, UAC prompts and the lock screen is blocked for a normal
+  per-user app; only a service or elevated process reaches them, and service mode here has no desktop.
+- **Wayland:** screen capture is not supported yet (a portal flow is needed) and input needs `/dev/uinput`.
+- **Runtime-unverified:** Windows (SendInput, service, gdigrab, UAC) and macOS (Quartz input, avfoundation,
+  launchd, osascript elevation, TCC) are compile-checked only. Linux/X11 is the verified path.
+- Not built: the human viewer UI (browser/desktop/phone). The server REST and role layer exist.
+- ffmpeg: fetch-on-demand (pinned URLs can disappear; update `camera.Pins`), not bundled.
 - Cameras need **ffmpeg** on the host (next to the app, in `bin/`, or on PATH); video only (no audio).
 - A relayed camera's login is in memory only, but is visible to other users on the host in the ffmpeg
   command line while streaming.
