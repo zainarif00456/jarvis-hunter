@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -57,7 +58,11 @@ type Agent struct {
 
 	mu      sync.Mutex
 	stopped bool
+	busy    atomic.Int64 // requests being worked on right now
 }
+
+// Busy is how many requests are running: the updater waits for zero before it restarts the app.
+func (a *Agent) Busy() int { return int(a.busy.Load()) }
 
 // New makes an Agent.
 func New(o Options) *Agent {

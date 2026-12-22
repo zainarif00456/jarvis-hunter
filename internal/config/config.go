@@ -26,6 +26,9 @@ type Config struct {
 	// notification when a session opens) or "dialog" (the Disconnect window).
 	Indicator string `json:"indicator,omitempty"`
 	SetupDone bool   `json:"setup_done,omitempty"` // the first-run permission checklist has been shown
+	// AutoUpdate (default on): fetch newer releases signed by the owner and restart into them.
+	AutoUpdate *bool  `json:"auto_update,omitempty"`
+	UpdateURL  string `json:"update_url,omitempty"` // release API address (default: the owner's GitHub releases)
 
 	dir string
 }
@@ -122,3 +125,6 @@ func WebSocketURL(input string) (string, error) {
 	u.RawQuery, u.Fragment = "", ""
 	return u.String(), nil
 }
+
+// AutoUpdateOn reports whether automatic updates are enabled (they are unless switched off).
+func (c *Config) AutoUpdateOn() bool { return c.AutoUpdate == nil || *c.AutoUpdate }

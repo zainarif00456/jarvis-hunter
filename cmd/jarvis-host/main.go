@@ -6,15 +6,18 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/term"
 
@@ -26,6 +29,7 @@ import (
 	"github.com/jarvis-support/host/internal/ops"
 	"github.com/jarvis-support/host/internal/perms"
 	"github.com/jarvis-support/host/internal/ui"
+	"github.com/jarvis-support/host/internal/update"
 	"github.com/jarvis-support/host/internal/version"
 )
 
@@ -37,6 +41,7 @@ Usage:
   jarvis-host autostart uninstall
   jarvis-host setup                   show the access this app asks for and whether it has it
   jarvis-host input off|on|status     kill switch: block (or allow again) Jarvis moving the mouse and typing
+  jarvis-host update [--check|--rollback]   look for a newer signed release and install it
   jarvis-host stop                    disconnect and stop the running app on this computer
   jarvis-host forget                  forget the server and this computer's pass
   jarvis-host version
@@ -85,6 +90,8 @@ func run(args []string) int {
 			return stop()
 		case "input":
 			return inputSwitch(rest[1:])
+		case "update":
+			return updateCmd(rest[1:])
 		case "autostart":
 			if len(rest) != 2 || (rest[1] != "install" && rest[1] != "uninstall") {
 				fmt.Fprintln(os.Stderr, "usage: jarvis-host autostart install|uninstall")
@@ -198,12 +205,23 @@ func run(args []string) int {
 	defer os.Remove(filepath.Join(dir, "host.pid"))
 	firstRunSetup(cfg)
 	ui.Banner(fmt.Sprintf("Jarvis Support Host %s", version.Version), "Connecting out to "+wsURL, "Action log: "+log.Path())
+	up := &update.Updater{Source: cfg.UpdateURL, Current: version.Version}
+	if _, rollbackNow := update.OnStart(dir); rollbackNow {
+		log.Write("update", "the new version failed to start three times: going back to the previous one", nil, 0)
+		if err := up.Rollback(); err == nil {
+			if exe, err := os.Executable(); err == nil {
+				_ = update.Restart(exe, os.Args[1:])
+			}
+		}
+	}
 	a := agent.New(agent.Options{URL: wsURL, Config: cfg, Audit: log, Code: *code, Name: *name,
-		Version: version.Version, Camera: camera.NewManager(*fake), Indicator: ind})
+		Version: version.Version, Camera: camera.NewManager(*fake), Indicator: ind,
+		OnReady: func() { update.Proven(dir) }})
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	go watchStdin(cancel)
+	go updateLoop(ctx, a, up, cfg, dir, log)
 	err = a.Run(ctx)
 	switch {
 	case errors.Is(err, agent.ErrStopped):
@@ -329,5 +347,120 @@ func inputSwitch(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: jarvis-host input off|on|status")
 		return 2
 	}
+	return 0
+}
+
+// updateLoop keeps the app current: a check shortly after start and every six hours, applied only
+// when the release is signed by the owner and no request is running. It also puts the old version
+// back if a fresh update has not proven itself (connected) within five minutes.
+func updateLoop(ctx context.Context, a *agent.Agent, up *update.Updater, cfg *config.Config, dir string, log *audit.Log) {
+	restart := func(why string) {
+		for i := 0; i < 600 && a.Busy() > 0; i++ { // wait for running requests, at most ~10 minutes
+			time.Sleep(time.Second)
+		}
+		log.Write("update", why, nil, 0)
+		if exe, err := os.Executable(); err == nil {
+			if err := update.Restart(exe, os.Args[1:]); err != nil {
+				log.Write("update", "restart failed", err, 0)
+			}
+		}
+	}
+	go func() { // the safety net
+		for ctx.Err() == nil {
+			time.Sleep(30 * time.Second)
+			if p, _ := pendingNow(dir); p != nil && update.Overdue(p) && update.StillPending(dir) {
+				update.Proven(dir)
+				if err := up.Rollback(); err == nil {
+					restart("the new version did not connect within five minutes: restored the previous one")
+				}
+				return
+			}
+		}
+	}()
+	if !cfg.AutoUpdateOn() {
+		return
+	}
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(3 * time.Minute):
+	}
+	for ctx.Err() == nil {
+		res, err := up.Apply(ctx)
+		switch {
+		case err != nil:
+			log.Write("update", "check failed", err, 0)
+		case res.Applied:
+			_ = update.MarkPending(dir, res.Current, res.Latest)
+			restart("updated " + res.Current + " -> " + res.Latest)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(6*time.Hour + time.Duration(rand.Int64N(int64(30*time.Minute)))):
+		}
+	}
+}
+
+func pendingNow(dir string) (*update.Pending, bool) {
+	raw, err := os.ReadFile(filepath.Join(dir, "update-pending.json"))
+	if err != nil {
+		return nil, false
+	}
+	var p update.Pending
+	if json.Unmarshal(raw, &p) != nil {
+		return nil, false
+	}
+	return &p, true
+}
+
+// updateCmd is `jarvis-host update [--check] [--rollback] [--allow-unsigned]`.
+func updateCmd(args []string) int {
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	check := fs.Bool("check", false, "only look, change nothing")
+	rollback := fs.Bool("rollback", false, "go back to the previous version")
+	unsigned := fs.Bool("allow-unsigned", false, "accept a release without a valid owner signature (you are asking for this)")
+	if fs.Parse(args) != nil {
+		return 2
+	}
+	dir, err := config.Dir()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	cfg, err := config.Load(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	up := &update.Updater{Source: cfg.UpdateURL, Current: version.Version, AllowUnsigned: *unsigned}
+	if *rollback {
+		if err := up.Rollback(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		fmt.Println("Went back to the previous version. Start the app again.")
+		return 0
+	}
+	if *check {
+		res, err := up.Check(context.Background())
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "update check failed:", err)
+			return 1
+		}
+		fmt.Printf("current %s, latest %s, update available: %v %s\n", res.Current, res.Latest, res.Available, res.Note)
+		return 0
+	}
+	res, err := up.Apply(context.Background())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "update failed:", err)
+		return 1
+	}
+	if !res.Applied {
+		fmt.Println(res.Note)
+		return 0
+	}
+	_ = update.MarkPending(dir, res.Current, res.Latest)
+	fmt.Printf("Updated %s -> %s. Restart the app to use it (it goes back by itself if it cannot connect).\n", res.Current, res.Latest)
 	return 0
 }

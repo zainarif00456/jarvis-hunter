@@ -155,6 +155,7 @@ func (s *session) startRequest(in protocol.Incoming) {
 	s.mu.Lock()
 	s.inflight[in.ID] = cancel
 	s.mu.Unlock()
+	s.a.busy.Add(1)
 	// An upload must be ready before its first chunk (sent right behind the request) is read.
 	var upload *ops.Upload
 	var putArgs *ops.PutArgs
@@ -173,6 +174,7 @@ func (s *session) startRequest(in protocol.Incoming) {
 	}
 	go func() {
 		defer func() {
+			s.a.busy.Add(-1)
 			cancel()
 			s.mu.Lock()
 			delete(s.inflight, in.ID)
