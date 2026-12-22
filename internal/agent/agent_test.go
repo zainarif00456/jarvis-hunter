@@ -188,7 +188,7 @@ func TestConnectsSendsHelloAndIdentitySweep(t *testing.T) {
 		}
 	}
 	h := f.hellos[0]
-	if h["name"] != "brothers-mac" || h["os"] != runtime.GOOS || len(h["host_id"].(string)) != 32 || h["v"] != float64(1) {
+	if h["name"] != "brothers-mac" || h["os"] != runtime.GOOS || len(h["host_id"].(string)) != 32 || h["v"] != float64(protocol.Version) {
 		t.Errorf("hello: %v", h)
 	}
 	if _, has := h["token"]; has {

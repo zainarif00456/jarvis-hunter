@@ -13,7 +13,10 @@ import (
 )
 
 // Version of the protocol spoken.
-const Version = 1
+//
+// 2 adds durable jobs (job.*), the filesystem toolkit (fs.*) and the "ops" list in hello, so the
+// server can tell what this host can do. Everything from 1 is unchanged.
+const Version = 2
 
 // Binary channels.
 const (

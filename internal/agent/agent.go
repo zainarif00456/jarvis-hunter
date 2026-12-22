@@ -19,10 +19,19 @@ import (
 	"github.com/jarvis-support/host/internal/audit"
 	"github.com/jarvis-support/host/internal/camera"
 	"github.com/jarvis-support/host/internal/config"
+	"github.com/jarvis-support/host/internal/ops"
 	"github.com/jarvis-support/host/internal/protocol"
 	"github.com/jarvis-support/host/internal/sweep"
 	"github.com/jarvis-support/host/internal/ui"
 )
+
+// maxBackoff caps the wait between reconnect attempts: while the app is running it keeps trying
+// at least this often, forever, so Jarvis regains the host soon after any network outage.
+const maxBackoff = 15 * time.Second
+
+// maxBackoff caps the wait between reconnect attempts: while the app is running it keeps trying
+// at least this often, forever, so Jarvis regains the host soon after any network outage.
+const maxBackoff = 15 * time.Second
 
 // ErrStopped is returned by Run when the person at this computer (or Jarvis, on request) ended the
 // session on purpose: the app must not reconnect.
@@ -37,6 +46,7 @@ type Options struct {
 	Name      string // shown to Jarvis; default: hostname
 	Version   string
 	Camera    *camera.Manager
+	Jobs      *ops.Jobs     // durable jobs; default: <config folder>/jobs
 	Indicator *ui.Indicator // nil: no on-screen window (tests)
 	// OnReady is called after each successful connect (tests, status line).
 	OnReady func()
@@ -54,6 +64,9 @@ type Agent struct {
 func New(o Options) *Agent {
 	if o.Camera == nil {
 		o.Camera = camera.NewManager(false)
+	}
+	if o.Jobs == nil {
+		o.Jobs = ops.NewJobs(o.Config.Dir())
 	}
 	return &Agent{o: o}
 }
@@ -86,8 +99,8 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 		if time.Since(started) > 30*time.Second {
 			backoff = time.Second // it was a good connection that dropped: try again soon
-		} else if backoff < 60*time.Second {
-			backoff *= 2
+		} else if backoff < maxBackoff {
+			backoff = min(backoff*2, maxBackoff)
 		}
 	}
 	return nil
@@ -122,7 +135,8 @@ func (a *Agent) once(ctx context.Context) (retry time.Duration, err error) {
 	defer conn.CloseNow()
 
 	hello := map[string]any{"t": "hello", "v": protocol.Version, "host_id": a.o.Config.HostID,
-		"name": a.name(), "os": runtime.GOOS, "arch": runtime.GOARCH, "agent_version": a.o.Version}
+		"name": a.name(), "os": runtime.GOOS, "arch": runtime.GOARCH, "agent_version": a.o.Version,
+		"ops": newSession(ctx, nil, a).opNames()}
 	if a.o.Config.Token != "" {
 		hello["token"] = a.o.Config.Token
 	} else if a.o.Code != "" {

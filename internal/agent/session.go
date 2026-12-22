@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -40,12 +41,17 @@ func newSession(ctx context.Context, conn *websocket.Conn, a *Agent) *session {
 	s := &session{ctx: ctx, conn: conn, a: a, inflight: map[string]context.CancelFunc{},
 		uploads: map[string]*ops.Upload{}, ptys: map[string]term.PTY{}, stopForever: make(chan struct{})}
 	cam := a.o.Camera
+	jobs := a.o.Jobs
 	s.handlers = map[string]handler{
 		"exec": ops.Exec, "file.get": ops.Get, "fs.list": ops.List, "ps.list": ops.Processes,
 		"ps.kill": ops.Kill, "app.launch": ops.Launch, "app.close": ops.CloseApp, "screenshot": ops.Screenshot,
 		"camera.list": cam.List, "camera.snap": cam.Snap, "camera.start": cam.Start, "camera.stop": cam.Stop,
 		"sysinfo": s.sysinfo, "console.set": s.console, "disconnect": s.disconnect,
 		"pty.open": s.ptyOpen, "pty.resize": s.ptyResize, "pty.close": s.ptyClose,
+		"job.start": jobs.Start, "job.status": jobs.Status, "job.list": jobs.List, "job.output": jobs.Output,
+		"job.wait": jobs.Wait, "job.stdin": jobs.WriteStdin, "job.signal": jobs.Signal, "job.remove": jobs.Remove,
+		"fs.stat": ops.FsStat, "fs.read": ops.FsRead, "fs.write": ops.FsWrite, "fs.mkdir": ops.FsMkdir,
+		"fs.move": ops.FsMove, "fs.copy": ops.FsCopy, "fs.delete": ops.FsDelete,
 	}
 	return s
 }
@@ -57,7 +63,7 @@ func (s *session) writeJSON(v map[string]any) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(s.ctx, 60*time.Second)
+	ctx, cancel := context.WithTimeout(s.ctx, 20*time.Second) // a stuck write = a dead link: reconnect
 	defer cancel()
 	return s.conn.Write(ctx, websocket.MessageText, raw)
 }
@@ -242,6 +248,20 @@ func summarize(in protocol.Incoming) string {
 		return pick("device")
 	case "pty.open":
 		return pick("cwd")
+	case "job.start":
+		return pick("command", "argv", "cwd", "timeout_s", "key")
+	case "job.status", "job.output", "job.wait", "job.signal", "job.remove":
+		return pick("id", "signal")
+	case "job.stdin":
+		return pick("id", "eof") // never the text itself: it may be a password
+	case "fs.stat", "fs.read", "fs.mkdir":
+		return pick("path")
+	case "fs.write":
+		return pick("path", "append", "mode") // never the contents
+	case "fs.delete":
+		return pick("path", "recursive")
+	case "fs.move", "fs.copy":
+		return pick("from", "to", "overwrite")
 	}
 	return ""
 }
@@ -365,4 +385,15 @@ func (s *session) ptyClose(_ context.Context, _ ops.Sender, _ string, raw json.R
 		_ = p.Close()
 	}
 	return ops.Result{}, nil
+}
+
+// opNames lists the operations this host understands (sent in hello).
+func (s *session) opNames() []string {
+	names := make([]string, 0, len(s.handlers)+1)
+	for n := range s.handlers {
+		names = append(names, n)
+	}
+	names = append(names, "file.put")
+	sort.Strings(names)
+	return names
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/jarvis-support/host/internal/audit"
 	"github.com/jarvis-support/host/internal/camera"
 	"github.com/jarvis-support/host/internal/config"
+	"github.com/jarvis-support/host/internal/ops"
 	"github.com/jarvis-support/host/internal/ui"
 	"github.com/jarvis-support/host/internal/version"
 )
@@ -42,6 +43,9 @@ Flags:
 func main() { os.Exit(run(os.Args[1:])) }
 
 func run(args []string) int {
+	if len(args) == 2 && args[0] == "job-run" { // internal: the supervisor of one durable job
+		return ops.Supervise(args[1])
+	}
 	fs := flag.NewFlagSet("jarvis-host", flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprintf(os.Stderr, usage, version.Version); fs.PrintDefaults() }
 	server := fs.String("server", "", "server base URL")
