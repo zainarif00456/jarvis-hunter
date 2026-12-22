@@ -32,8 +32,10 @@ for target in "${TARGETS[@]}"; do
   os="${target%/*}"; arch="${target#*/}"
   out="dist/jarvis-host-${os}-${arch}"; [ "$os" = windows ] && out="${out}.exe"
   echo "==> $target -> $out"
+  # Windows: -H=windowsgui = no console window ever (it still prints into the terminal that started it)
+  gui=""; [ "$os" = windows ] && gui="-H=windowsgui "
   CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
-    -ldflags "-s -w -X github.com/jarvis-support/host/internal/version.Version=${VERSION}" \
+    -ldflags "-s -w ${gui}-X github.com/jarvis-support/host/internal/version.Version=${VERSION}" \
     -o "$out" ./cmd/jarvis-host
   sign_artifact "$out" "$os"
 done

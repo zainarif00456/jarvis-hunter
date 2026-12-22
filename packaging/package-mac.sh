@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # macOS only (needs lipo, codesign, hdiutil): turn dist/jarvis-host-darwin-universal into
 # dist/JarvisSupportHost-<version>-mac-universal.dmg containing "Jarvis Support Host.app".
-# The app opens Terminal and runs the host there, so the person sees the console and can type the
-# server address the first time. Ad-hoc signed only (Apple Silicon refuses code with NO signature);
+# The app runs in the background with no Dock icon, no window and no Terminal. The first time it asks
+# for the server address in one small dialog and shows the permission checklist (Screen Recording,
+# Accessibility, Full Disk Access...) so the person can allow each one in System Settings. Ad-hoc signed only (Apple Silicon refuses code with NO signature);
 # real Developer ID signing + notarization goes in scripts/sign.sh (see the placeholder there).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -15,7 +16,7 @@ cp "$BIN" "$APP/Contents/Resources/jarvis-host"; chmod +x "$APP/Contents/Resourc
 cat > "$APP/Contents/MacOS/launcher" <<'SH'
 #!/bin/bash
 DIR="$(cd "$(dirname "$0")/../Resources" && pwd)"
-osascript -e "tell application \"Terminal\" to do script \"clear; '$DIR/jarvis-host'\"" -e 'tell application "Terminal" to activate'
+exec "$DIR/jarvis-host" --background --hidden >/dev/null 2>&1
 SH
 chmod +x "$APP/Contents/MacOS/launcher"
 cat > "$APP/Contents/Info.plist" <<PL
@@ -28,6 +29,7 @@ cat > "$APP/Contents/Info.plist" <<PL
 <key>CFBundleVersion</key><string>${VERSION}</string>
 <key>CFBundleShortVersionString</key><string>${VERSION}</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
 <key>LSMinimumSystemVersion</key><string>11.0</string>
 <key>NSCameraUsageDescription</key><string>Jarvis can use this computer's camera when you have connected it.</string>
 </dict></plist>

@@ -8,3 +8,6 @@ func setConsole(visible bool) string {
 	}
 	return "console output muted (the app keeps running in this terminal; start it with --background to detach)"
 }
+
+// AttachParentConsole is only needed on Windows.
+func AttachParentConsole() {}

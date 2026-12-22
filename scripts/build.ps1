@@ -11,7 +11,7 @@ foreach ($arch in "amd64", "arm64") {
     $env:GOARCH = $arch
     $out = "dist\jarvis-host-windows-$arch.exe"
     Write-Host "==> $out"
-    go build -trimpath -ldflags "-s -w -X github.com/jarvis-support/host/internal/version.Version=$version" -o $out .\cmd\jarvis-host
+    go build -trimpath -ldflags "-s -w -H=windowsgui -X github.com/jarvis-support/host/internal/version.Version=$version" -o $out .\cmd\jarvis-host
     # SIGNING HOOK (not enabled): signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /a $out
 }
 Get-FileHash dist\jarvis-host-* -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content dist\SHA256SUMS

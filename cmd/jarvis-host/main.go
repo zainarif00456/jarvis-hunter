@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/jarvis-support/host/internal/camera"
 	"github.com/jarvis-support/host/internal/config"
 	"github.com/jarvis-support/host/internal/ops"
+	"github.com/jarvis-support/host/internal/perms"
 	"github.com/jarvis-support/host/internal/ui"
 	"github.com/jarvis-support/host/internal/version"
 )
@@ -31,6 +34,8 @@ Usage:
   jarvis-host [flags] [SERVER]        connect to a Jarvis server (asked for once, then remembered)
   jarvis-host autostart install       start at login, in the background
   jarvis-host autostart uninstall
+  jarvis-host setup                   show the access this app asks for and whether it has it
+  jarvis-host stop                    disconnect and stop the running app on this computer
   jarvis-host forget                  forget the server and this computer's pass
   jarvis-host version
 
@@ -43,6 +48,7 @@ Flags:
 func main() { os.Exit(run(os.Args[1:])) }
 
 func run(args []string) int {
+	ui.AttachParentConsole()                    // Windows: the app has no console of its own; use the terminal it was started from
 	if len(args) == 2 && args[0] == "job-run" { // internal: the supervisor of one durable job
 		return ops.Supervise(args[1])
 	}
@@ -54,7 +60,8 @@ func run(args []string) int {
 	background := fs.Bool("background", false, "detach from the terminal and run quietly")
 	hidden := fs.Bool("hidden", false, "start with the console hidden/muted")
 	show := fs.Bool("show", false, "start with the console visible (overrides a saved 'hidden')")
-	noIndicator := fs.Bool("no-indicator", false, "do not open the on-screen Disconnect window (console only)")
+	indicator := fs.String("indicator", "", "what shows on screen while connected: none (default), toast, dialog")
+	noIndicator := fs.Bool("no-indicator", false, "same as --indicator none")
 	fake := fs.Bool("fake-camera", false, "offer a synthetic test-pattern camera (testing)")
 	child := fs.Bool("child", false, "internal: this is the detached copy")
 	if err := fs.Parse(args); err != nil {
@@ -70,6 +77,10 @@ func run(args []string) int {
 		case "version":
 			fmt.Println(version.Version)
 			return 0
+		case "setup":
+			return setup(rest[1:])
+		case "stop":
+			return stop()
 		case "autostart":
 			if len(rest) != 2 || (rest[1] != "install" && rest[1] != "uninstall") {
 				fmt.Fprintln(os.Stderr, "usage: jarvis-host autostart install|uninstall")
@@ -116,12 +127,18 @@ func run(args []string) int {
 	}
 	if input == "" {
 		if !isTerminal() {
-			fmt.Fprintln(os.Stderr, "No server address. Pass it as an argument, --server, or JARVIS_SERVER.")
-			return 2
+			// started from an icon or at login: ask once in a small window, then remember it
+			asked, ok := ui.Ask("Jarvis Support Host", "Address of your Jarvis server (e.g. https://jarvis.example.com):")
+			if !ok {
+				fmt.Fprintln(os.Stderr, "No server address. Pass it as an argument, --server, or JARVIS_SERVER.")
+				return 2
+			}
+			input = asked
+		} else {
+			fmt.Print("Address of your Jarvis server (e.g. https://jarvis.example.com): ")
+			line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+			input = strings.TrimSpace(line)
 		}
-		fmt.Print("Address of your Jarvis server (e.g. https://jarvis.example.com): ")
-		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		input = strings.TrimSpace(line)
 	}
 	wsURL, err := config.WebSocketURL(input)
 	if err != nil {
@@ -139,6 +156,16 @@ func run(args []string) int {
 	}
 	if *hidden {
 		cfg.ConsoleVisible = false
+	}
+	switch {
+	case *noIndicator:
+		cfg.Indicator = "none"
+	case *indicator != "":
+		if *indicator != "none" && *indicator != "toast" && *indicator != "dialog" {
+			fmt.Fprintln(os.Stderr, "--indicator must be none, toast or dialog")
+			return 2
+		}
+		cfg.Indicator = *indicator
 	}
 	if err := cfg.Save(); err != nil {
 		fmt.Fprintln(os.Stderr, "could not save settings:", err)
@@ -160,9 +187,12 @@ func run(args []string) int {
 	}
 	log := audit.New(dir)
 	var ind *ui.Indicator
-	if !*noIndicator {
+	if cfg.Indicator == "dialog" {
 		ind = ui.NewIndicator()
 	}
+	writePID(dir)
+	defer os.Remove(filepath.Join(dir, "host.pid"))
+	firstRunSetup(cfg)
 	ui.Banner(fmt.Sprintf("Jarvis Support Host %s", version.Version), "Connecting out to "+wsURL, "Action log: "+log.Path())
 	a := agent.New(agent.Options{URL: wsURL, Config: cfg, Audit: log, Code: *code, Name: *name,
 		Version: version.Version, Camera: camera.NewManager(*fake), Indicator: ind})
@@ -200,4 +230,65 @@ func watchStdin(cancel context.CancelFunc) {
 
 func isTerminal() bool {
 	return term.IsTerminal(int(os.Stdin.Fd())) // (/dev/null is a character device but not a terminal)
+}
+
+// setup prints the access this app asks for and whether it has it. "setup --ask" also makes the OS
+// show its own permission prompts where it has one (macOS); the person still decides.
+func setup(args []string) int {
+	if len(args) > 0 && args[0] == "--ask" {
+		perms.Request()
+	}
+	fmt.Print(perms.Render(perms.Check()))
+	return 0
+}
+
+// firstRunSetup shows the checklist once, in a window if there is no terminal, without holding up
+// the connection.
+func firstRunSetup(cfg *config.Config) {
+	if cfg.SetupDone {
+		return
+	}
+	cfg.SetupDone = true
+	_ = cfg.Save()
+	items := perms.Check()
+	text := perms.Render(items)
+	if isTerminal() {
+		ui.Banner(strings.Split(strings.TrimRight(text, "\n"), "\n")...)
+		return
+	}
+	go func() {
+		perms.Request()
+		ui.Info("Jarvis Support Host: access it asks for", text+"\nRun 'jarvis-host setup' any time to see this again.")
+	}()
+}
+
+func writePID(dir string) {
+	_ = os.WriteFile(filepath.Join(dir, "host.pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
+}
+
+// stop ends the running app on this computer (it disconnects and does not come back until started).
+func stop() int {
+	dir, err := config.Dir()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "host.pid"))
+	if err != nil {
+		fmt.Println("Jarvis Support Host is not running.")
+		return 0
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
+	p, err := os.FindProcess(pid)
+	if err != nil || pid <= 0 || p.Signal(syscall.Signal(0)) != nil && runtimeIsUnix() {
+		_ = os.Remove(filepath.Join(dir, "host.pid"))
+		fmt.Println("Jarvis Support Host is not running.")
+		return 0
+	}
+	if err := terminate(p); err != nil {
+		fmt.Fprintln(os.Stderr, "could not stop it:", err)
+		return 1
+	}
+	fmt.Println("Stopped. Jarvis can no longer reach this computer until the app is started again.")
+	return 0
 }

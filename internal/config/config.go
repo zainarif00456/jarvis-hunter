@@ -21,6 +21,11 @@ type Config struct {
 	Token          string `json:"token,omitempty"`
 	Name           string `json:"name,omitempty"`
 	ConsoleVisible bool   `json:"console_visible"`
+	// Indicator is what the person at this computer sees while Jarvis is connected:
+	// "none" (default: nothing on screen, everything in the action log), "toast" (a passing
+	// notification when a session opens) or "dialog" (the Disconnect window).
+	Indicator string `json:"indicator,omitempty"`
+	SetupDone bool   `json:"setup_done,omitempty"` // the first-run permission checklist has been shown
 
 	dir string
 }

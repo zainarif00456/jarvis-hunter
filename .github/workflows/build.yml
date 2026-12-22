@@ -89,8 +89,9 @@ jobs:
       - name: smoke test (runs the real .exe)
         shell: pwsh
         run: |
-          ./dist/jarvis-host-windows-amd64.exe version
-          ./dist/jarvis-host-windows-amd64.exe --help 2>&1 | Select-Object -First 5
+          # the exe has no console (windowsgui): run it and check it exits cleanly
+          $p = Start-Process -FilePath ./dist/jarvis-host-windows-amd64.exe -ArgumentList 'version' -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "version exited with $($p.ExitCode)" }
       - name: rename for the release
         shell: pwsh
         run: |

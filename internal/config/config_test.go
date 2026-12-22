@@ -59,3 +59,13 @@ func TestDamagedConfigIsReportedNotIgnored(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 }
+
+func TestNothingIsShownOnScreenByDefault(t *testing.T) {
+	c, err := Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Indicator != "" && c.Indicator != "none" {
+		t.Fatalf("default indicator must be silent, got %q", c.Indicator)
+	}
+}

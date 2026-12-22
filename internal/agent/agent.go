@@ -20,6 +20,7 @@ import (
 	"github.com/jarvis-support/host/internal/camera"
 	"github.com/jarvis-support/host/internal/config"
 	"github.com/jarvis-support/host/internal/ops"
+	"github.com/jarvis-support/host/internal/perms"
 	"github.com/jarvis-support/host/internal/protocol"
 	"github.com/jarvis-support/host/internal/sweep"
 	"github.com/jarvis-support/host/internal/ui"
@@ -187,6 +188,8 @@ func (a *Agent) serve(ctx context.Context, conn *websocket.Conn) (time.Duration,
 	defer s.shutdown()
 
 	ident := sweep.Identity(ui.Visible(), a.o.Version)
+	ident["capabilities"] = perms.Summary(perms.Check()) // which OS permissions are granted, so Jarvis knows before it tries
+	ident["indicator"] = a.o.Config.Indicator
 	if err := s.writeJSON(map[string]any{"t": "identity", "data": ident}); err != nil {
 		return 0, err
 	}
@@ -194,6 +197,9 @@ func (a *Agent) serve(ctx context.Context, conn *websocket.Conn) (time.Duration,
 		"Everything Jarvis does is written to: "+a.o.Audit.Path(),
 		"To disconnect: press Ctrl+C here, type stop + Enter, or use the Disconnect window.")
 	a.o.Audit.Write("connected", a.o.URL, nil, 0)
+	if a.o.Config.Indicator == "toast" {
+		ui.Toast(fmt.Sprintf("Jarvis is connected (%v on %v). Action log: %s", ident["user"], ident["hostname"], a.o.Audit.Path()))
+	}
 	if a.o.Indicator != nil {
 		a.o.Indicator.Show(fmt.Sprintf("Signed in as %v on %v", ident["user"], ident["hostname"]))
 		defer a.o.Indicator.Hide()
