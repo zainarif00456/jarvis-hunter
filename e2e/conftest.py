@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+os.environ["JARVIS_HOST_NO_DIALOGS"] = "1"  # the host must never open a window during tests
 ROOT = Path(__file__).resolve().parent.parent
 SERVER_SRC = Path(os.environ.get("JARVIS_SERVER_SRC", Path.home() / "Documents/Projects/project-jarvis-support-host"))
 for extra in (SERVER_SRC / "server", SERVER_SRC):

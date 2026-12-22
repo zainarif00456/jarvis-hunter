@@ -29,7 +29,7 @@ class HostProc:
     def __init__(self, binary: Path, rig: Rig, home: Path, *extra: str) -> None:
         self.home = home
         home.mkdir(parents=True, exist_ok=True)
-        env = {**os.environ, "JARVIS_HOST_HOME": str(home), "SHELL": "/bin/sh", "JARVIS_HOST_FAKE_CAMERA": "1"}
+        env = {**os.environ, "JARVIS_HOST_HOME": str(home), "SHELL": "/bin/sh", "JARVIS_HOST_FAKE_CAMERA": "1", "JARVIS_HOST_NO_DIALOGS": "1"}
         self.log = (home / "stdout.txt").open("wb")
         self.proc = subprocess.Popen(  # noqa: S603
             [str(binary), "--no-indicator", "--server", rig.base, *extra],
@@ -258,3 +258,52 @@ async def test_the_one_input_is_the_server_address(tmp_path: Path, host_bin: Pat
         # and it remembers the address once it has been given
         cfg: dict[str, Any] = json.loads((tmp_path / "h" / "config.json").read_text())
         assert cfg["server"] == rig.base and len(cfg["host_id"]) == 32
+
+
+async def test_durable_jobs_survive_a_dropped_connection(tmp_path: Path, host_bin: Path) -> None:
+    """Start a build-like job, cut the connection in the middle, and still collect all of it."""
+    async with connected(tmp_path, host_bin) as (rig, host, conn):
+        assert "job.start" in conn.describe()["ops"], "the host should advertise durable jobs"
+        started = await rig.tool("host.job_start", command="echo step-one; sleep 3; echo step-two; exit 7")
+        assert started.state in {"running", "starting"} and started.id
+        first = await rig.tool("host.job_output", id=started.id)
+        # the link dies while the job runs
+        first_id = conn.id
+        await conn.shutdown("test: network blip mid-job")
+        await wait_for(lambda: first_id not in rig.rt.hosts.hosts, 5, "the drop to be noticed")
+        # job_wait is called while the host is away: it waits for it, then carries on
+        done = await rig.tool("host.job_wait", id=started.id, timeout_s=60, since=first.next)
+        assert done.done and done.state == "exited" and done.exit_code == 7, done
+        assert "step-two" in done.data
+        whole = await rig.tool("host.job_output", id=started.id, since=0)
+        assert whole.data == "step-one\nstep-two\n", whole.data
+        listed = await rig.tool("host.job_list")
+        assert any(j["id"] == started.id for j in listed.jobs)
+        assert "job.start" in host.action_log
+
+
+async def test_jobs_stdin_signal_and_filesystem(tmp_path: Path, host_bin: Path) -> None:
+    async with connected(tmp_path, host_bin) as (rig, host, conn):
+        cat = await rig.tool("host.job_start", command="cat")
+        await rig.tool("host.job_stdin", id=cat.id, data="hello from jarvis\n", eof=True)
+        done = await rig.tool("host.job_wait", id=cat.id, timeout_s=20)
+        assert done.exit_code == 0 and done.data == "hello from jarvis\n"
+
+        sleeper = await rig.tool("host.job_start", argv=["sleep", "60"])
+        await rig.tool("host.job_signal", id=sleeper.id, signal="TERM")
+        ended = await rig.tool("host.job_wait", id=sleeper.id, timeout_s=20)
+        assert ended.done and ended.signal == "TERM"
+
+        d = tmp_path / "work"
+        w = await rig.tool("host.fs", action="write", path=str(d / "a" / "run.sh"), data="echo deployed\n", parents=True, mode="755")
+        assert w.result["written"] == 14
+        st = await rig.tool("host.fs", action="stat", path=str(d / "a" / "run.sh"), hash=True)
+        assert st.result["exists"] and st.result["size"] == 14 and st.result["sha256"]
+        run = await rig.tool("host.job_start", command=str(d / "a" / "run.sh"), cwd=str(d))
+        assert (await rig.tool("host.job_wait", id=run.id, timeout_s=20)).data == "deployed\n"
+        await rig.tool("host.fs", action="copy", from_path=str(d / "a"), to_path=str(d / "b"))
+        assert (d / "b" / "run.sh").exists()
+        await rig.tool("host.fs", action="delete", path=str(d), recursive=True)
+        assert not d.exists()
+        # a secret sent on stdin or written to a file never lands in the action log
+        assert "hello from jarvis" not in host.action_log

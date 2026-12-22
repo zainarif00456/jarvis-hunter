@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -8,6 +9,9 @@ import (
 
 // One-time setup dialogs (the server address, the permission checklist) and the optional toast.
 // They exist for first-run setup only: nothing here appears while Jarvis is working.
+
+// noDialogs is set for tests and unattended installs: nothing may ever open a window.
+func noDialogs() bool { return os.Getenv("JARVIS_HOST_NO_DIALOGS") == "1" }
 
 func run(name string, args ...string) (string, error) {
 	cmd := exec.Command(name, args...)
@@ -18,6 +22,9 @@ func run(name string, args ...string) (string, error) {
 
 // Ask shows a one-line question and returns the answer (ok false if cancelled or no dialog tool).
 func Ask(title, prompt string) (string, bool) {
+	if noDialogs() {
+		return "", false
+	}
 	switch runtime.GOOS {
 	case "darwin":
 		out, err := run("osascript", "-e", `text returned of (display dialog `+appleQuote(prompt)+` default answer "" with title `+appleQuote(title)+` buttons {"Cancel","OK"} default button "OK")`)
@@ -39,6 +46,9 @@ func Ask(title, prompt string) (string, bool) {
 
 // Info shows a message with one OK button (best effort; false if there is no dialog tool).
 func Info(title, text string) bool {
+	if noDialogs() {
+		return false
+	}
 	switch runtime.GOOS {
 	case "darwin":
 		_, err := run("osascript", "-e", `display dialog `+appleQuote(text)+` with title `+appleQuote(title)+` buttons {"OK"} default button "OK"`)
@@ -60,6 +70,9 @@ func Info(title, text string) bool {
 
 // Toast shows a passing notification (no button, no window to close). Best effort.
 func Toast(text string) {
+	if noDialogs() {
+		return
+	}
 	switch runtime.GOOS {
 	case "darwin":
 		_, _ = run("osascript", "-e", `display notification `+appleQuote(text)+` with title "Jarvis Support"`)

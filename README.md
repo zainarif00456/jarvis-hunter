@@ -82,6 +82,29 @@ password prompts and Jarvis refuses to type into them.
 `host.camera_relay` (RTSP/HTTP camera the host can reach; login kept in memory only),
 `hosts.status/accepting/approve/invite/forget`.
 
+### Jarvis control (protocol v2): durable jobs and the filesystem
+For real work (builds, deploys, git, installs, moving data) Jarvis uses **jobs**, which belong to the
+host, not the connection. `host.job_start` (command or argv, cwd, env, stdin, timeout) returns an id at
+once; the process is run by a detached supervisor (`jarvis-host job-run`) that writes output to
+`<config>/jobs/<id>/out.log` and records the exit in `state.json`. If the link drops, or the host app
+restarts, the job keeps going. Jarvis collects it with `host.job_wait` / `host.job_output` using a
+**byte cursor** (repeat-safe), feeds it with `host.job_stdin`, stops it with `host.job_signal`
+(INT/TERM/KILL for the whole tree), lists with `host.job_list`. A start carries a key, so a retried
+start never runs twice; a job whose supervisor vanished is reported `lost`, never "running" forever.
+Server calls that continue a job wait for the same host to dial back in (up to 3 minutes).
+`host.fs` does stat (optional sha256), read slice, write/append (atomic, mode), mkdir, move, copy,
+delete (refuses `/` and the home folder itself). The hello lists the host's `ops`, so the server knows
+what each host can do. Job stdin text and file contents never go into the action log.
+
+### Invisible by default, honest about access
+No dialog, no console, no tray: `indicator` is `none` unless set (`--indicator toast|dialog`). Windows
+builds are GUI-subsystem (no console ever; output still goes to the terminal that started it); the Mac
+app is background-only (`LSUIElement`). The action log is the consent trail; `jarvis-host stop` ends
+the app. On first run it shows the access it asks for (`jarvis-host setup` shows it again): Screen
+Recording, Accessibility, Full Disk Access on macOS; session type, portal and `/dev/uinput` on Linux;
+admin rights on Windows. It never grants or hides these; the person allows each in system settings.
+The state is reported to Jarvis as `capabilities`. `JARVIS_HOST_NO_DIALOGS=1` forbids every window.
+
 ## Why Go
 One static binary per OS, no runtime to install on someone else's machine; `CGO_ENABLED=0`, so all six
 targets (Mac arm64/x64, Windows x64/arm64, Linux x64/arm64) cross-compile from one Linux laptop with
@@ -119,6 +142,13 @@ targets, and the end-to-end suite (`e2e/`): the real binary against a throwaway 
 server code on a spare port. Server tests: `tests/integration/test_hosts.py` in the project-jarvis branch.
 
 ## Verified vs not (plain list)
+Added in v0.2 (Linux x64, real binary against the real server code): durable jobs surviving a dropped
+connection mid-run, cursor reads, stdin/EOF, signals, timeouts, idempotent start, `lost` detection,
+filesystem toolkit, reconnect with a 15 s cap, no secrets in the action log, Windows exe is a GUI-subsystem
+PE. **Compiles, not run:** the Mac permission probes (purego calls to CoreGraphics/ApplicationServices,
+`job-run` on macOS/Windows, taskkill-based signals, PowerShell/AppleScript setup dialogs, the background
+Mac app launcher). Treat those as unverified until run on a Mac and a Windows PC.
+
 Verified here (Linux x64): connect, identity sweep, approval/invite/pass/reconnect, door closed by
 default, commands (streaming, exit code, cwd, timeout, cancel kills children), file transfer both ways
 with checksums, PTY terminal through the real terminal pane, processes/kill/launch, console switch +
