@@ -22,6 +22,7 @@ import (
 	"github.com/jarvis-support/host/internal/audit"
 	"github.com/jarvis-support/host/internal/camera"
 	"github.com/jarvis-support/host/internal/config"
+	"github.com/jarvis-support/host/internal/input"
 	"github.com/jarvis-support/host/internal/ops"
 	"github.com/jarvis-support/host/internal/perms"
 	"github.com/jarvis-support/host/internal/ui"
@@ -35,6 +36,7 @@ Usage:
   jarvis-host autostart install       start at login, in the background
   jarvis-host autostart uninstall
   jarvis-host setup                   show the access this app asks for and whether it has it
+  jarvis-host input off|on|status     kill switch: block (or allow again) Jarvis moving the mouse and typing
   jarvis-host stop                    disconnect and stop the running app on this computer
   jarvis-host forget                  forget the server and this computer's pass
   jarvis-host version
@@ -81,6 +83,8 @@ func run(args []string) int {
 			return setup(rest[1:])
 		case "stop":
 			return stop()
+		case "input":
+			return inputSwitch(rest[1:])
 		case "autostart":
 			if len(rest) != 2 || (rest[1] != "install" && rest[1] != "uninstall") {
 				fmt.Fprintln(os.Stderr, "usage: jarvis-host autostart install|uninstall")
@@ -290,5 +294,40 @@ func stop() int {
 		return 1
 	}
 	fmt.Println("Stopped. Jarvis can no longer reach this computer until the app is started again.")
+	return 0
+}
+
+// inputSwitch is the local kill switch for mouse and keyboard control. It works from any terminal
+// on this computer, takes effect on the very next action, and survives a restart of the app.
+func inputSwitch(args []string) int {
+	dir, err := config.Dir()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	_, killed := os.Stat(filepath.Join(dir, input.KillFile))
+	switch {
+	case len(args) == 1 && args[0] == "off":
+		if err := input.SetKill(dir, true); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		fmt.Println("Input control is BLOCKED. Jarvis cannot move the mouse or type here until you run: jarvis-host input on")
+	case len(args) == 1 && args[0] == "on":
+		if err := input.SetKill(dir, false); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		fmt.Println("Input control is allowed again (Jarvis still has to ask for it each time).")
+	case len(args) == 0 || args[0] == "status":
+		if killed == nil {
+			fmt.Println("Input control: BLOCKED by the kill switch (jarvis-host input on to allow)")
+		} else {
+			fmt.Println("Input control: allowed (it is off until Jarvis asks, and it times out when idle)")
+		}
+	default:
+		fmt.Fprintln(os.Stderr, "usage: jarvis-host input off|on|status")
+		return 2
+	}
 	return 0
 }

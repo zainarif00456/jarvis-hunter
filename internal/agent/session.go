@@ -42,6 +42,7 @@ func newSession(ctx context.Context, conn *websocket.Conn, a *Agent) *session {
 		uploads: map[string]*ops.Upload{}, ptys: map[string]term.PTY{}, stopForever: make(chan struct{})}
 	cam := a.o.Camera
 	jobs := a.o.Jobs
+	ctl := a.o.Input
 	s.handlers = map[string]handler{
 		"exec": ops.Exec, "file.get": ops.Get, "fs.list": ops.List, "ps.list": ops.Processes,
 		"ps.kill": ops.Kill, "app.launch": ops.Launch, "app.close": ops.CloseApp, "screenshot": ops.Screenshot,
@@ -52,8 +53,9 @@ func newSession(ctx context.Context, conn *websocket.Conn, a *Agent) *session {
 		"job.wait": jobs.Wait, "job.stdin": jobs.WriteStdin, "job.signal": jobs.Signal, "job.remove": jobs.Remove,
 		"fs.stat": ops.FsStat, "fs.read": ops.FsRead, "fs.write": ops.FsWrite, "fs.mkdir": ops.FsMkdir,
 		"dir.manifest": ops.DirManifest, "dir.pack": ops.DirPack, "dir.unpack": ops.DirUnpack, "dir.stage": ops.DirStage,
-		"net.fetch": ops.NetFetch,
-		"fs.move":   ops.FsMove, "fs.copy": ops.FsCopy, "fs.delete": ops.FsDelete,
+		"net.fetch":     ops.NetFetch,
+		"control.start": ctl.Start, "control.stop": ctl.Stop, "control.status": ctl.StatusOp, "input.do": ctl.Do,
+		"fs.move": ops.FsMove, "fs.copy": ops.FsCopy, "fs.delete": ops.FsDelete,
 	}
 	return s
 }
@@ -261,6 +263,10 @@ func summarize(in protocol.Incoming) string {
 		return pick("archive", "to")
 	case "net.fetch":
 		return pick("url", "path")
+	case "control.start":
+		return pick("ttl_s")
+	case "input.do":
+		return summarizeInput(in.Args) // what kind of actions and how many, never the text typed
 	case "job.status", "job.output", "job.wait", "job.signal", "job.remove":
 		return pick("id", "signal")
 	case "job.stdin":
@@ -407,4 +413,32 @@ func (s *session) opNames() []string {
 	names = append(names, "file.put")
 	sort.Strings(names)
 	return names
+}
+
+// summarizeInput describes input actions for the action log without recording what was typed.
+func summarizeInput(raw json.RawMessage) string {
+	var v struct {
+		Do      string `json:"do"`
+		Text    string `json:"text"`
+		Actions []struct {
+			Do   string `json:"do"`
+			Text string `json:"text"`
+		} `json:"actions"`
+	}
+	_ = json.Unmarshal(raw, &v)
+	var parts []string
+	one := func(do, text string) {
+		if do == "type" {
+			parts = append(parts, fmt.Sprintf("type(%d characters)", len([]rune(text))))
+			return
+		}
+		parts = append(parts, do)
+	}
+	if len(v.Actions) == 0 {
+		one(v.Do, v.Text)
+	}
+	for _, a := range v.Actions {
+		one(a.Do, a.Text)
+	}
+	return strings.Join(parts, ",")
 }

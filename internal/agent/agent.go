@@ -19,6 +19,7 @@ import (
 	"github.com/jarvis-support/host/internal/audit"
 	"github.com/jarvis-support/host/internal/camera"
 	"github.com/jarvis-support/host/internal/config"
+	"github.com/jarvis-support/host/internal/input"
 	"github.com/jarvis-support/host/internal/ops"
 	"github.com/jarvis-support/host/internal/perms"
 	"github.com/jarvis-support/host/internal/protocol"
@@ -43,8 +44,9 @@ type Options struct {
 	Name      string // shown to Jarvis; default: hostname
 	Version   string
 	Camera    *camera.Manager
-	Jobs      *ops.Jobs     // durable jobs; default: <config folder>/jobs
-	Indicator *ui.Indicator // nil: no on-screen window (tests)
+	Jobs      *ops.Jobs         // durable jobs; default: <config folder>/jobs
+	Input     *input.Controller // mouse and keyboard control (off until granted); default: one in the config folder
+	Indicator *ui.Indicator     // nil: no on-screen window (tests)
 	// OnReady is called after each successful connect (tests, status line).
 	OnReady func()
 }
@@ -64,6 +66,9 @@ func New(o Options) *Agent {
 	}
 	if o.Jobs == nil {
 		o.Jobs = ops.NewJobs(o.Config.Dir())
+	}
+	if o.Input == nil {
+		o.Input = input.New(o.Config.Dir())
 	}
 	return &Agent{o: o}
 }
@@ -186,6 +191,21 @@ func (a *Agent) serve(ctx context.Context, conn *websocket.Conn) (time.Duration,
 	defer cancel()
 	s := newSession(sctx, conn, a)
 	defer s.shutdown()
+	// control is bound to this connection: when it ends, so does any grant to move the mouse
+	defer a.o.Input.Revoke("the connection ended")
+	a.o.Input.OnChange = func(on bool, why string) {
+		if on {
+			a.o.Audit.Write("control.on", "Jarvis may move the mouse and type on this computer", nil, 0)
+			if a.o.Config.Indicator != "none" && a.o.Config.Indicator != "" {
+				ui.Toast("Jarvis is now controlling the mouse and keyboard")
+			}
+			return
+		}
+		a.o.Audit.Write("control.off", why, nil, 0)
+		if a.o.Config.Indicator != "none" && a.o.Config.Indicator != "" {
+			ui.Toast("Jarvis stopped controlling the mouse and keyboard")
+		}
+	}
 
 	ident := sweep.Identity(ui.Visible(), a.o.Version)
 	ident["capabilities"] = perms.Summary(perms.Check()) // which OS permissions are granted, so Jarvis knows before it tries

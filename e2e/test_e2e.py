@@ -436,3 +436,93 @@ async def test_live_screen_is_watch_only_and_streams(tmp_path: Path, host_bin: P
             viewer.leave()
             await rig.rt.media.streams.drop(cam.id)
             assert "live screen (watch only, no input)" in host.action_log
+
+
+async def test_input_control_is_off_until_granted_blockable_and_watch_never_types(tmp_path: Path, host_bin: Path) -> None:
+    import shutil
+
+    if not shutil.which("xev") or not shutil.which("stdbuf"):
+        pytest.skip("xev/stdbuf missing")
+    async with private_display(97) as display:
+        xev = subprocess.Popen(["stdbuf", "-oL", "xev", "-display", display, "-root", "-event", "mouse", "-event", "keyboard"], stdout=subprocess.PIPE, text=True)  # noqa: S603, S607
+        seen: list[str] = []
+
+        async def reader() -> None:
+            loop = asyncio.get_running_loop()
+            while True:
+                line = await loop.run_in_executor(None, xev.stdout.readline)  # type: ignore[union-attr]
+                if not line:
+                    return
+                seen.append(line)
+
+        task = asyncio.create_task(reader())
+        env = {"DISPLAY": display, "XDG_SESSION_TYPE": "x11"}
+        try:
+            async with connected(tmp_path, host_bin, env_extra=env) as (rig, host, conn):
+                await asyncio.sleep(1.0)
+                text = lambda: "".join(seen)  # noqa: E731
+
+                # 1. off by default: nothing is injected and the reason is plain
+                with pytest.raises(HostError, match="control.start"):
+                    await rig.tool("host.input", actions=[{"do": "click", "x": 0.5, "y": 0.5}])
+
+                # 2. a WATCH viewer never turns input on, and cannot send any
+                watcher = await rig.rt.hosts.open_viewer(conn.id, {"kind": "phone", "touch": True}, "watch")
+                assert watcher["profile"]["view_only"] and watcher["profile"]["surface"] == "touch"
+                with pytest.raises(HostError, match="watch-only"):
+                    await rig.rt.hosts.viewer_input(conn.id, watcher["session"], [{"do": "click", "x": 0.5, "y": 0.5}])
+                with pytest.raises(HostError, match="control.start"):
+                    await rig.tool("host.input", actions=[{"do": "type", "text": "nope"}])
+                assert "ButtonPress" not in text() and "KeyPress" not in text()
+
+                # 3. Jarvis turns control on and drives the screen
+                st = await rig.tool("host.control", action="start", ttl_s=120)
+                assert st.state["active"] and st.state["screen_width"] == 1024
+                done = await rig.tool("host.input", actions=[
+                    {"do": "click", "x": 0.5, "y": 0.5},
+                    {"do": "type", "text": "ok"},
+                    {"do": "hotkey", "keys": "ctrl+a"},
+                ])
+                assert done.done == 3
+                for _ in range(60):
+                    if "keysym 0x6b, k" in text():
+                        break
+                    await asyncio.sleep(0.1)
+                assert "root:(511,383)" in text() and "keysym 0x6f, o" in text() and "keysym 0x6b, k" in text() and "Control_L" in text()
+                assert "control.on" in host.action_log and "type(2 characters)" in host.action_log
+                assert "keysym 0x6f" not in host.action_log, "what was typed must not be in the log"
+
+                # 4. a CONTROL viewer from a phone: touch profile, input allowed
+                phone = await rig.rt.hosts.open_viewer(conn.id, {"kind": "phone", "touch": True}, "control")
+                assert phone["profile"]["role"] == "control" and phone["profile"]["surface"] == "touch"
+                await rig.rt.hosts.viewer_input(conn.id, phone["session"], [{"do": "move", "x": 0.1, "y": 0.1}])
+                for _ in range(40):
+                    if "root:(102,76)" in text():
+                        break
+                    await asyncio.sleep(0.1)
+                assert "root:(102,76)" in text()
+
+                # 5. the person at the computer blocks it locally: the very next action is refused
+                (host.home / "input.off").write_text("blocked")
+                before = text().count("ButtonPress")
+                with pytest.raises(HostError, match="kill switch"):
+                    await rig.tool("host.input", actions=[{"do": "click", "x": 0.2, "y": 0.2}])
+                await asyncio.sleep(0.5)
+                assert text().count("ButtonPress") == before
+                with pytest.raises(HostError, match="kill switch"):
+                    await rig.tool("host.control", action="start")
+                (host.home / "input.off").unlink()
+
+                # 6. ending the last control viewer, and a dropped connection, both end control
+                await rig.rt.hosts.close_viewer(conn.id, phone["session"])
+                assert (await rig.tool("host.control", action="status")).state["active"] is False
+                await rig.tool("host.control", action="start")
+                first_id = conn.id
+                await conn.shutdown("test: connection lost")
+                await wait_for(lambda: first_id not in rig.rt.hosts.hosts, 5, "drop noticed")
+                back = await wait_for(lambda: rig.rt.hosts.hosts.get(first_id), 20, "reconnect")
+                assert (await rig.tool("host.control", action="status")).state["active"] is False, "a new connection must not inherit control"
+                assert back is not conn
+        finally:
+            task.cancel()
+            xev.terminate()
