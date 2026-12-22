@@ -47,6 +47,7 @@ jobs:
           path: |
             dist/*.deb
             dist/*.tar.gz
+            dist/jarvis-host-linux-*
 
   mac:
     # Universal (Apple silicon + Intel) DMG. Ad-hoc signed only, NOT notarized: first open = Open Anyway.
@@ -58,8 +59,9 @@ jobs:
         with: { go-version-file: go.mod, cache: true }
       - name: version
         run: echo "VERSION=${GITHUB_REF_NAME#v}" | sed 's/^VERSION=main$/VERSION=0.0.0-dev/' >> "$GITHUB_ENV"
-      # SIGNING (later): import the Developer ID certificate into a keychain here, export
-      # SIGN_IDENTITY / NOTARY credentials from secrets, and implement scripts/sign.sh.
+      # Signing is wired (scripts/sign.sh, scripts/notarize.sh) but needs an Apple Developer ID certificate:
+      # import it into a keychain here and export SIGN_IDENTITY / NOTARY_PROFILE from secrets. Without them
+      # the build is ad-hoc signed and macOS re-asks for Screen Recording / Accessibility after every update.
       - run: scripts/build.sh darwin/arm64 darwin/amd64
       - run: lipo -archs dist/jarvis-host-darwin-universal
       - run: packaging/package-mac.sh
@@ -70,7 +72,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: mac
-          path: dist/*.dmg
+          path: |
+            dist/*.dmg
+            dist/jarvis-host-darwin-arm64
+            dist/jarvis-host-darwin-amd64
 
   windows:
     needs: test
@@ -103,6 +108,8 @@ jobs:
           path: |
             dist/JarvisSupportHost-windows-x64.exe
             dist/JarvisSupportHost-windows-arm64.exe
+            dist/jarvis-host-windows-amd64.exe
+            dist/jarvis-host-windows-arm64.exe
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -114,7 +121,22 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { path: out, merge-multiple: true }
-      - run: cd out && sha256sum * > SHA256SUMS && ls -l
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod, cache: true }
+      - name: checksums, signed with the release key
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          cd out
+          sha256sum jarvis-host-* JarvisSupportHost-* *.dmg *.deb *.tar.gz 2>/dev/null > SHA256SUMS || true
+          if [ -n "$RELEASE_SIGNING_KEY" ]; then
+            ( umask 077; printf '%s' "$RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/release.key" )
+            go run ../cmd/jarvis-release sign "$RUNNER_TEMP/release.key" SHA256SUMS
+            rm -f "$RUNNER_TEMP/release.key"
+          else
+            echo "::warning::RELEASE_SIGNING_KEY is not set: this release has NO SHA256SUMS.sig, so installed hosts will refuse to auto-update to it"
+          fi
+          ls -l
       - name: publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

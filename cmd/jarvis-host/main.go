@@ -37,6 +37,7 @@ const usage = `Jarvis Support Host %s
 
 Usage:
   jarvis-host [flags] [SERVER]        connect to a Jarvis server (asked for once, then remembered)
+  jarvis-host service install --server URL   system service (starts at boot, no login needed)
   jarvis-host autostart install       start at login, in the background
   jarvis-host autostart uninstall
   jarvis-host setup                   show the access this app asks for and whether it has it
@@ -58,6 +59,9 @@ func run(args []string) int {
 	ui.AttachParentConsole()                    // Windows: the app has no console of its own; use the terminal it was started from
 	if len(args) == 2 && args[0] == "job-run" { // internal: the supervisor of one durable job
 		return ops.Supervise(args[1])
+	}
+	if len(args) >= 1 && args[0] == "service-run" { // internal: Windows Service Control Manager entry
+		return runAsWindowsService(args[1:])
 	}
 	fs := flag.NewFlagSet("jarvis-host", flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprintf(os.Stderr, usage, version.Version); fs.PrintDefaults() }
@@ -92,6 +96,8 @@ func run(args []string) int {
 			return inputSwitch(rest[1:])
 		case "update":
 			return updateCmd(rest[1:])
+		case "service":
+			return serviceCmd(rest[1:])
 		case "fetch-ffmpeg":
 			d, err := config.Dir()
 			if err == nil {
