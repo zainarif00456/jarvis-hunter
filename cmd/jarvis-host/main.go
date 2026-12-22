@@ -92,6 +92,17 @@ func run(args []string) int {
 			return inputSwitch(rest[1:])
 		case "update":
 			return updateCmd(rest[1:])
+		case "fetch-ffmpeg":
+			d, err := config.Dir()
+			if err == nil {
+				var p string
+				if p, err = camera.FetchFFmpeg(context.Background(), d, camera.Pins); err == nil {
+					fmt.Println("installed", p)
+					return 0
+				}
+			}
+			fmt.Fprintln(os.Stderr, "fetch-ffmpeg:", err)
+			return 1
 		case "autostart":
 			if len(rest) != 2 || (rest[1] != "install" && rest[1] != "uninstall") {
 				fmt.Fprintln(os.Stderr, "usage: jarvis-host autostart install|uninstall")

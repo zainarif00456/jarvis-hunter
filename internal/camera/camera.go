@@ -57,6 +57,11 @@ func FFmpeg() (string, error) {
 			}
 		}
 	}
+	if c := configBin(); c != "" {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			return c, nil
+		}
+	}
 	return exec.LookPath(name)
 }
 

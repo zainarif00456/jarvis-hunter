@@ -12,6 +12,8 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/jarvis-support/host/internal/camera"
+	"github.com/jarvis-support/host/internal/config"
 	"github.com/jarvis-support/host/internal/ops"
 	"github.com/jarvis-support/host/internal/protocol"
 	"github.com/jarvis-support/host/internal/sweep"
@@ -53,7 +55,7 @@ func newSession(ctx context.Context, conn *websocket.Conn, a *Agent) *session {
 		"job.wait": jobs.Wait, "job.stdin": jobs.WriteStdin, "job.signal": jobs.Signal, "job.remove": jobs.Remove,
 		"fs.stat": ops.FsStat, "fs.read": ops.FsRead, "fs.write": ops.FsWrite, "fs.mkdir": ops.FsMkdir,
 		"dir.manifest": ops.DirManifest, "dir.pack": ops.DirPack, "dir.unpack": ops.DirUnpack, "dir.stage": ops.DirStage,
-		"net.fetch":     ops.NetFetch,
+		"net.fetch": ops.NetFetch, "ffmpeg.fetch": s.ffmpegFetch,
 		"control.start": ctl.Start, "control.stop": ctl.Stop, "control.status": ctl.StatusOp, "input.do": ctl.Do,
 		"fs.move": ops.FsMove, "fs.copy": ops.FsCopy, "fs.delete": ops.FsDelete,
 	}
@@ -443,4 +445,17 @@ func summarizeInput(raw json.RawMessage) string {
 		one(a.Do, a.Text)
 	}
 	return strings.Join(parts, ",")
+}
+
+// ffmpegFetch installs the pinned ffmpeg into the config folder (screen and camera streaming need it).
+func (s *session) ffmpegFetch(ctx context.Context, _ ops.Sender, _ string, _ json.RawMessage) (ops.Result, error) {
+	d, err := config.Dir()
+	if err != nil {
+		return nil, err
+	}
+	p, err := camera.FetchFFmpeg(ctx, d, camera.Pins)
+	if err != nil {
+		return nil, err
+	}
+	return ops.Result{"path": p}, nil
 }
