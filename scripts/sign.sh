@@ -18,8 +18,12 @@ case "$os" in
     if [ -n "${SIGN_IDENTITY:-}" ] && command -v codesign >/dev/null; then
       codesign --force --options runtime --timestamp -s "$SIGN_IDENTITY" "$bin"
       codesign --verify --strict "$bin" && echo "    signed (Developer ID): $bin"
+    elif command -v codesign >/dev/null; then
+      # lipo leaves the Intel slice unsigned, and macOS then never honours Accessibility for the binary.
+      codesign --force -s - -i com.jarvis.supporthost.helper "$bin"
+      codesign --verify --strict "$bin" && echo "    signed (ad-hoc): $bin"
     else
-      echo "    UNSIGNED mac binary (set SIGN_IDENTITY on a Mac): $bin"
+      echo "    UNSIGNED mac binary (build on a Mac to sign): $bin"
     fi ;;
   windows)
     if [ -n "${WIN_SIGN_PFX:-}" ]; then

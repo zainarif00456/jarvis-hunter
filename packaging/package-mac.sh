@@ -37,6 +37,8 @@ PL
 # ad-hoc signature (identity "-"): NOT a developer signature. Replace via scripts/sign.sh later.
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
+# --deep does not look inside Resources: fail the build if any slice of the helper is unsigned.
+codesign --verify --strict "$APP/Contents/Resources/jarvis-host"
 lipo -archs "$APP/Contents/Resources/jarvis-host"
 ln -s /Applications dist/dmg/Applications
 hdiutil create -volname "Jarvis Support Host" -srcfolder dist/dmg -ov -format UDZO "dist/JarvisSupportHost-${VERSION}-mac-universal.dmg"
